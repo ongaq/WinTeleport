@@ -61,3 +61,7 @@ Windows付属のC#コンパイラ(.NET Framework 4.8)だけで作れます。SDK
 | `src/Geometry.cs` | 座標計算 |
 | `src/Settings.cs` | 設定の読み書き |
 | `src/Native.cs` | Win32 APIの宣言 |
+
+## ライセンス
+
+[MIT License](LICENSE)
