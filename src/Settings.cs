@@ -71,6 +71,7 @@ namespace WinTeleport
         public int CycleOrder = 0;
         public int GatherHotkey = new Hotkey(Mods.Ctrl | Mods.Alt, 0x24).ToInt();
         public bool AutoRescue = true;
+        public bool AutoReturn = true;
         public int Mouse = (int)MouseTrigger.Middle;
         public bool ScaleSize = true;
         public bool FastPreview = false;

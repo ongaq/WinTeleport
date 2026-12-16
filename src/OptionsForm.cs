@@ -16,7 +16,7 @@ namespace WinTeleport
         readonly ComboBox tapKey, cycleWinKey, cycleOrder, mouse;
         readonly NumericUpDown tapCount;
         readonly HotkeyBox previewBox, cycleBox, gatherBox;
-        readonly CheckBox winArrow, useCycle, autoRescue, scaleSize, fastPreview, confirmAdmin, autoStart;
+        readonly CheckBox winArrow, useCycle, autoRescue, autoReturn, scaleSize, fastPreview, confirmAdmin, autoStart;
 
         public Settings Result { get; private set; }
         public bool AutoStart { get { return autoStart.Checked; } }
@@ -33,7 +33,7 @@ namespace WinTeleport
             MaximizeBox = MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             Icon = AppIcon.Load();
-            ClientSize = new Size(400, 706);
+            ClientSize = new Size(400, 730);
 
             AddLabel(this, "ショートカットキー", 12, 10);
             var trigger = AddPanel(this, 24, 32, 364, 116);
@@ -63,19 +63,21 @@ namespace WinTeleport
             gatherBox = AddHotkeyBox(this, 60, 402, 190);
             autoRescue = AddCheck(this, "画面構成が変わったら画面外のウィンドウを自動で戻す", 32, 432);
 
-            AddLabel(this, "マウス", 12, 466);
-            AddLabel(this, "タイトルバーを", 32, 491);
-            mouse = AddCombo(this, 124, 488, 170, new[] { "使わない", "中央ボタンでクリック", "戻るボタンでクリック", "進むボタンでクリック" });
+            autoReturn = AddCheck(this, "外れたモニターが戻ったらウィンドウも元の位置に戻す", 32, 456);
 
-            AddLabel(this, "その他のオプション", 12, 526);
-            scaleSize = AddCheck(this, "解像度によって移動後のウィンドウサイズを調整する", 32, 548);
-            fastPreview = AddCheck(this, "プレビューウィンドウを高速描画する", 32, 572);
-            confirmAdmin = AddCheck(this, "管理者モード移行を確認する", 32, 596);
-            autoStart = AddCheck(this, "Windowsの起動時に自動で開始する", 32, 620);
+            AddLabel(this, "マウス", 12, 490);
+            AddLabel(this, "タイトルバーを", 32, 515);
+            mouse = AddCombo(this, 124, 512, 170, new[] { "使わない", "中央ボタンでクリック", "戻るボタンでクリック", "進むボタンでクリック" });
 
-            Controls.Add(new Label { Left = 12, Top = 654, Width = 376, Height = 2, BorderStyle = BorderStyle.Fixed3D });
-            var ok = new Button { Text = "OK", Left = 204, Top = 666, Width = 88, Height = 28, DialogResult = DialogResult.OK };
-            var cancel = new Button { Text = "キャンセル", Left = 300, Top = 666, Width = 88, Height = 28, DialogResult = DialogResult.Cancel };
+            AddLabel(this, "その他のオプション", 12, 550);
+            scaleSize = AddCheck(this, "解像度によって移動後のウィンドウサイズを調整する", 32, 572);
+            fastPreview = AddCheck(this, "プレビューウィンドウを高速描画する", 32, 596);
+            confirmAdmin = AddCheck(this, "管理者モード移行を確認する", 32, 620);
+            autoStart = AddCheck(this, "Windowsの起動時に自動で開始する", 32, 644);
+
+            Controls.Add(new Label { Left = 12, Top = 678, Width = 376, Height = 2, BorderStyle = BorderStyle.Fixed3D });
+            var ok = new Button { Text = "OK", Left = 204, Top = 690, Width = 88, Height = 28, DialogResult = DialogResult.OK };
+            var cancel = new Button { Text = "キャンセル", Left = 300, Top = 690, Width = 88, Height = 28, DialogResult = DialogResult.Cancel };
             Controls.Add(ok);
             Controls.Add(cancel);
             AcceptButton = ok;
@@ -108,6 +110,7 @@ namespace WinTeleport
             cycleOrder.SelectedIndex = s.CycleOrder;
             gatherBox.Value = Hotkey.FromInt(s.GatherHotkey);
             autoRescue.Checked = s.AutoRescue;
+            autoReturn.Checked = s.AutoReturn;
             mouse.SelectedIndex = s.Mouse;
             scaleSize.Checked = s.ScaleSize;
             fastPreview.Checked = s.FastPreview;
@@ -130,6 +133,7 @@ namespace WinTeleport
             s.CycleOrder = cycleOrder.SelectedIndex;
             s.GatherHotkey = gatherBox.Value.ToInt();
             s.AutoRescue = autoRescue.Checked;
+            s.AutoReturn = autoReturn.Checked;
             s.Mouse = mouse.SelectedIndex;
             s.ScaleSize = scaleSize.Checked;
             s.FastPreview = fastPreview.Checked;

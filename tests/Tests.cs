@@ -20,7 +20,9 @@ namespace WinTeleport
             LayoutTests();
             KeyTests();
             SettingsTests();
+            MemoryTests();
             WindowTests();
+            ReturnTests();
             Console.WriteLine("\n" + passes + " passed, " + failures + " failed");
             return failures == 0 ? 0 : 1;
         }
@@ -33,7 +35,7 @@ namespace WinTeleport
 
         static MonitorInfo Mon(string name, int x, int y, int w, int h, int barTop = 0)
         {
-            return new MonitorInfo { Device = name, Bounds = new Rectangle(x, y, w, h), Work = new Rectangle(x, y + barTop, w, h - barTop) };
+            return new MonitorInfo { Device = name, Id = name, Bounds = new Rectangle(x, y, w, h), Work = new Rectangle(x, y + barTop, w, h - barTop) };
         }
 
         static void LayoutTests()
@@ -159,7 +161,130 @@ namespace WinTeleport
             finally { File.Delete(path); }
         }
 
+        static void MemoryTests()
+        {
+            Console.WriteLine("[LayoutMemory]");
+            var a = Mon("a", 0, 0, 1920, 1080);
+            var b = Mon("b", 1920, 0, 1920, 1080);
+            var c = Mon("c", 1920, 0, 1920, 1080);
+            MonitorInfo[] ab = { a, b }, onlyA = { a }, onlyB = { b }, ac = { a, c }, none = { };
+            Func<int, MonitorInfo, WindowSnapshot> win = (id, m) => new WindowSnapshot { Hwnd = new IntPtr(id), Monitor = m };
+            Func<List<WindowSnapshot>, string> ids = l => string.Join(",", l.Select(w => w.Hwnd.ToInt32()));
+            var both = new List<WindowSnapshot> { win(1, a), win(2, b), win(3, b) };
+            var reduced = new List<WindowSnapshot> { win(1, a), win(2, a), win(3, a) };
+            string got;
+
+            var m1 = new LayoutMemory();
+            m1.Record(ab, both, ab);
+            m1.Changing(onlyA);
+            Check("外れた時は何も戻さない", m1.Settle(onlyA).Count == 0);
+            m1.Record(onlyA, reduced, onlyA);
+            m1.Changing(ab);
+            got = ids(m1.Settle(ab));
+            Check("戻ったモニターの窓だけを返す", got == "2,3", got);
+            m1.Changing(ab);
+            Check("構成が同じなら何も戻さない", m1.Settle(ab).Count == 0);
+            m1.Changing(onlyB); m1.Settle(onlyB); m1.Changing(ab);
+            got = ids(m1.Settle(ab));
+            Check("メイン側が外れて戻る場合", got == "1", got);
+
+            var m2 = new LayoutMemory();
+            m2.Record(ab, both, ab);
+            m2.Changing(onlyA);
+            m2.Record(ab, reduced, ab);
+            m2.Changing(ab);
+            got = ids(m2.Settle(ab));
+            Check("落ち着く前に戻っても復帰し、途中の配置は記録しない", got == "2,3", got);
+
+            var m3 = new LayoutMemory();
+            m3.Record(ab, both, ab);
+            m3.Record(ab, reduced, onlyA);
+            m3.Changing(onlyA); m3.Settle(onlyA); m3.Changing(ab);
+            got = ids(m3.Settle(ab));
+            Check("調べている途中で外れた記録は捨てる", got == "2,3", got);
+
+            var m4 = new LayoutMemory();
+            m4.Record(ab, both, ab);
+            m4.Changing(none); m4.Settle(none);
+            m4.Changing(onlyA); m4.Settle(onlyA);
+            m4.Changing(ab);
+            got = ids(m4.Settle(ab));
+            Check("全部消えてから1枚ずつ戻る場合", got == "2,3", got);
+
+            var m5 = new LayoutMemory();
+            m5.Record(ab, both, ab);
+            m5.Changing(onlyA); m5.Settle(onlyA); m5.Changing(ac);
+            Check("別のモニターをつないだ時は戻さない", m5.Settle(ac).Count == 0);
+            Check("通知なしの構成変化に気づく", m5.Record(ac, both, ac) && !m5.Record(onlyA, reduced, onlyA));
+            Check("記録がなくても落ちない", new LayoutMemory().Settle(ab).Count == 0);
+        }
+
         // ---- 実ウィンドウでの統合テスト ----
+
+        /// <summary>実際のモニターは外さず、一覧から片方を除いた状態を作って、外れて戻る流れを再現する。</summary>
+        static void ReturnTests()
+        {
+            Console.WriteLine("[Return]");
+            List<MonitorInfo> all = MonitorInfo.GetAll();
+            Check("モニターの識別子が重複しない", all.Select(m => m.Id).Distinct().Count() == all.Count && all.All(m => m.Id.StartsWith(@"\\?\")), string.Join(" ", all.Select(m => m.Id)));
+            if (all.Count < 2) { Console.WriteLine("  (1画面のため省略)"); return; }
+            foreach (var gone in all.Take(2))
+            {
+                MonitorInfo stay = all.First(m => m != gone);
+                string label = "画面" + gone.Number + "が外れて戻る: ";
+                var rest = new List<MonitorInfo> { stay };
+                Func<int, Rectangle> at = i => new Rectangle(gone.Work.X + 150 * i, gone.Work.Y + 120 * i, 900, 600);
+                Form normal = OpenForm(at(1), FormBorderStyle.Sizable, new IntPtr(-4)), max = OpenForm(at(2), FormBorderStyle.Sizable, new IntPtr(-4)),
+                    min = OpenForm(at(3), FormBorderStyle.Sizable, new IntPtr(-4)), opened = OpenForm(at(4), FormBorderStyle.Sizable, new IntPtr(-4)),
+                    closed = OpenForm(at(5), FormBorderStyle.Sizable, new IntPtr(-4)), other = OpenForm(new Rectangle(stay.Work.X + 100, stay.Work.Y + 100, 900, 600), FormBorderStyle.Sizable, new IntPtr(-4));
+                OnForm(max, () => max.WindowState = FormWindowState.Maximized);
+                OnForm(min, () => min.WindowState = FormWindowState.Minimized);
+                OnForm(opened, () => opened.WindowState = FormWindowState.Minimized);
+                Thread.Sleep(150);
+
+                IntPtr[] hwnds = new[] { normal, max, min, opened, closed, other }.Select(Handle).ToArray();
+                List<WindowSnapshot> before = hwnds.Select(h => WindowMover.Capture(h, all)).ToList();
+                var memory = new LayoutMemory();
+                memory.Record(all, before, all);
+
+                // 外れた: 全部が残った画面へ寄せられ、その間に表示状態も変わる
+                memory.Changing(rest);
+                memory.Settle(rest);
+                foreach (IntPtr h in hwnds) WindowMover.MoveOne(WindowMover.Capture(h, all), stay, true);
+                OnForm(normal, () => normal.WindowState = FormWindowState.Minimized);
+                OnForm(max, () => max.WindowState = FormWindowState.Normal);
+                OnForm(opened, () => opened.WindowState = FormWindowState.Normal);
+                Close(closed);
+                Thread.Sleep(150);
+                Rectangle otherFrame = WindowMover.VisibleFrame(hwnds[5]);
+
+                memory.Changing(all);
+                List<WindowSnapshot> back = memory.Settle(all);
+                Check(label + "対象は外れた画面の窓だけ", back.Count == 5 && back.All(s => s.Hwnd != hwnds[5]), back.Count);
+                MoveResult?[] results = back.Select(s => WindowMover.Return(s, all)).ToArray();
+                Thread.Sleep(250);
+                Check(label + "閉じた窓は飛ばす", results[4] == null && results.Take(4).All(r => r == MoveResult.Ok), string.Join(",", results));
+
+                WindowSnapshot n = WindowMover.Capture(hwnds[0], all), x = WindowMover.Capture(hwnds[1], all), i1 = WindowMover.Capture(hwnds[2], all), o = WindowMover.Capture(hwnds[3], all);
+                Check(label + "位置と大きさが完全に戻る", n.State == ShowState.Normal && n.Frame == before[0].Frame, n.State + " " + n.Frame + " want " + before[0].Frame);
+                Check(label + "最大化も戻る", x.State == ShowState.Maximized && x.Monitor == gone && Near(x.Frame.X, before[1].Frame.X, 14) && Near(x.Frame.Width, before[1].Frame.Width, 20), x.State + " " + x.Frame + " want " + before[1].Frame);
+                Check(label + "最小化のまま位置だけ戻る", i1.State == ShowState.Minimized && i1.Frame == before[2].Frame, i1.State + " " + i1.Frame + " want " + before[2].Frame);
+                Check(label + "途中で開いた窓は開いたまま戻る", o.State == ShowState.Normal && o.Monitor == gone, o.State + " " + o.Frame);
+                Check(label + "残っていた画面の窓は動かない", WindowMover.VisibleFrame(hwnds[5]) == otherFrame);
+                Check(label + "戻し終えた窓は二度動かさない", WindowMover.Return(before[0], all) == null);
+
+                // 戻ってきた時に並びが変わっていた場合
+                var moved = new MonitorInfo { Id = gone.Id, Device = gone.Device, Work = gone.Work, Bounds = gone.Bounds };
+                var old = new MonitorInfo { Id = gone.Id, Device = gone.Device, Work = gone.Work, Bounds = gone.Bounds };
+                old.Work.Offset(5000, 700); old.Bounds.Offset(5000, 700);
+                Rectangle shifted = before[0].Frame; shifted.Offset(5000, 700);
+                WindowMover.Restore(new WindowSnapshot { Hwnd = hwnds[0], Thread = before[0].Thread, Frame = shifted, Monitor = old }, new List<MonitorInfo> { stay, moved });
+                Thread.Sleep(80);
+                Rectangle f = WindowMover.VisibleFrame(hwnds[0]);
+                Check(label + "並びが変わっても画面内の同じ位置", Near(f.X, before[0].Frame.X) && Near(f.Y, before[0].Frame.Y) && Near(f.Width, before[0].Frame.Width), f + " want " + before[0].Frame);
+                foreach (Form w in new[] { normal, max, min, opened, other }) Close(w);
+            }
+        }
 
         static T OnForm<T>(Form f, Func<T> action) { return (T)f.Invoke(action); }
 

@@ -30,6 +30,9 @@ namespace WinTeleport
         readonly Preview preview;
         readonly NotifyIcon tray;
         readonly System.Windows.Forms.Timer displayTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        readonly System.Windows.Forms.Timer recordTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+        readonly LayoutMemory memory = new LayoutMemory();
+        volatile bool recordQueued;
         // 応答の遅いアプリを動かしても操作が固まらないよう、移動は専用スレッドで順番に行う
         readonly BlockingCollection<Action> jobs = new BlockingCollection<Action>();
         volatile List<WindowSnapshot> undo;
@@ -64,7 +67,10 @@ namespace WinTeleport
             new Thread(() => { foreach (Action job in jobs.GetConsumingEnumerable()) RunJob(job); }) { IsBackground = true, Name = "Mover" }.Start();
             hook.Start();
 
-            displayTimer.Tick += (o, e) => { displayTimer.Stop(); if (engine.Settings.AutoRescue) Enqueue(RescueUnreachable); };
+            displayTimer.Tick += (o, e) => { displayTimer.Stop(); Enqueue(SettleDisplays); };
+            recordTimer.Tick += (o, e) => QueueRecord();
+            recordTimer.Start();
+            QueueRecord();
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
@@ -123,7 +129,7 @@ namespace WinTeleport
             });
         }
 
-        // ここから下のMoveWindow・Gather・UndoGather・RescueUnreachableは移動専用スレッドで動く
+        // ここから「管理者モード」の節までは、QueueRecordを除いて移動専用スレッドで動く
 
         void MoveWindow(IntPtr hwnd, Func<List<MonitorInfo>, MonitorInfo> choose, bool activate)
         {
@@ -145,6 +151,56 @@ namespace WinTeleport
             if (target == null) return;
             MoveMany(WindowMover.EnumerateMovable().Select(h => WindowMover.Capture(h, monitors))
                 .Where(s => s.Monitor != target || !s.Reachable).ToList(), target, true);
+        }
+
+        void QueueRecord()
+        {
+            if (recordQueued || !engine.Settings.AutoReturn) return;
+            recordQueued = true;
+            Enqueue(RecordLayout);
+        }
+
+        void RecordLayout()
+        {
+            recordQueued = false;
+            List<MonitorInfo> monitors = MonitorInfo.GetAll();
+            if (monitors.Count == 0) return;
+            List<WindowSnapshot> windows = WindowMover.EnumerateMovable().Select(h => WindowMover.Capture(h, monitors)).ToList();
+            if (!memory.Record(monitors, windows, MonitorInfo.GetAll())) Post(OnDisplayChange);
+        }
+
+        void SettleDisplays()
+        {
+            List<MonitorInfo> monitors = MonitorInfo.GetAll();
+            List<WindowSnapshot> windows = memory.Settle(monitors);
+            if (engine.Settings.AutoReturn) ReturnWindows(windows, monitors);
+            if (engine.Settings.AutoRescue) RescueUnreachable();
+        }
+
+        void ReturnWindows(List<WindowSnapshot> windows, List<MonitorInfo> monitors)
+        {
+            IntPtr foreground = Native.GetForegroundWindow();
+            int moved = 0, denied = 0, failed = 0;
+            foreach (WindowSnapshot s in Enumerable.Reverse(windows))
+            {
+                MoveResult? r = WindowMover.Return(s, monitors);
+                if (r == MoveResult.Ok) moved++;
+                else if (r == MoveResult.AccessDenied) denied++;
+                else if (r != null) failed++;
+            }
+            if (moved > 0)
+            {
+                if (foreground != IntPtr.Zero) WindowMover.Activate(foreground);
+                undo = null; // 外れていた間の回収は、これで取り消し済みになる
+            }
+            if (moved + denied + failed > 0) NotifyMoved(moved + "個のウィンドウを元の画面に戻しました。", denied, failed);
+        }
+
+        void NotifyMoved(string message, int denied, int failed)
+        {
+            if (denied > 0) message += "\n管理者権限のウィンドウ" + denied + "個は動かせません。トレイの「管理者モードで起動し直す」を使ってください。";
+            if (failed > 0) message += "\n応答のないウィンドウ" + failed + "個は動かせませんでした。";
+            Notify(message, denied + failed == 0 ? ToolTipIcon.Info : ToolTipIcon.Warning);
         }
 
         void RescueUnreachable()
@@ -171,10 +227,7 @@ namespace WinTeleport
             if (moved.Count > 0 && foreground != IntPtr.Zero) WindowMover.Activate(foreground);
             if (moved.Count > 0) undo = moved;
 
-            string problem = (denied > 0 ? "\n管理者権限のウィンドウ" + denied + "個は動かせません。トレイの「管理者モードで起動し直す」を使ってください。" : "")
-                + (failed > 0 ? "\n応答のないウィンドウ" + failed + "個は動かせませんでした。" : "");
-            if (byUser || moved.Count > 0)
-                Notify(moved.Count + "個のウィンドウを画面" + target.Number + "に集めました。" + problem, problem == "" ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            if (byUser || moved.Count > 0) NotifyMoved(moved.Count + "個のウィンドウを画面" + target.Number + "に集めました。", denied, failed);
         }
 
         void UndoGather()
@@ -335,19 +388,25 @@ namespace WinTeleport
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x7E) // WM_DISPLAYCHANGE。続けて何度も来るので、落ち着いてから処理する
-            {
-                Post(preview.Close);
-                displayTimer.Stop();
-                displayTimer.Start();
-            }
+            if (m.Msg == 0x7E) OnDisplayChange(); // WM_DISPLAYCHANGE
             base.WndProc(ref m);
+        }
+
+        /// <summary>続けて何度も呼ばれるので、2秒間変化がなくなってから処理する。</summary>
+        void OnDisplayChange()
+        {
+            memory.Changing(MonitorInfo.GetAll());
+            Post(preview.Close);
+            displayTimer.Stop();
+            displayTimer.Start();
         }
 
         void Quit()
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            recordTimer.Stop();
+            displayTimer.Stop();
             preview.Close();
             hook.Dispose();
             jobs.CompleteAdding();

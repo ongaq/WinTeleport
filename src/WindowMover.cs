@@ -14,6 +14,7 @@ namespace WinTeleport
     internal sealed class WindowSnapshot
     {
         public IntPtr Hwnd;
+        public uint Thread;
         public Rectangle Frame;
         public ShowState State;
         public MonitorInfo Monitor;
@@ -77,7 +78,7 @@ namespace WinTeleport
 
         public static WindowSnapshot Capture(IntPtr hwnd, IList<MonitorInfo> monitors)
         {
-            var snapshot = new WindowSnapshot { Hwnd = hwnd };
+            var snapshot = new WindowSnapshot { Hwnd = hwnd, Thread = Native.GetWindowThreadProcessId(hwnd, IntPtr.Zero) };
             snapshot.State = Native.IsIconic(hwnd) ? ShowState.Minimized
                 : Native.IsZoomed(hwnd) ? ShowState.Maximized : ShowState.Normal;
             if (snapshot.State == ShowState.Normal)
@@ -154,14 +155,39 @@ namespace WinTeleport
         /// <summary>記録しておいた位置へ戻す。</summary>
         public static MoveResult Restore(WindowSnapshot snapshot, IList<MonitorInfo> monitors)
         {
-            if (!Native.IsWindow(snapshot.Hwnd)) return MoveResult.Failed;
-            MonitorInfo target = monitors.FirstOrDefault(m => m.Device == snapshot.Monitor.Device);
+            if (!IsSameWindow(snapshot)) return MoveResult.Failed;
+            MonitorInfo target = monitors.FirstOrDefault(m => m.Id == snapshot.Monitor.Id);
             if (target == null) return MoveResult.Failed;
             bool resizable = (Style(snapshot.Hwnd) & Native.WS_THICKFRAME) != 0;
+            Rectangle frame = snapshot.Frame;
+            // 記録した時と解像度や並びが変わっていたら、その画面の中での相対位置に合わせる
+            if (target.Bounds != snapshot.Monitor.Bounds)
+                frame = Geometry.MapPosition(frame, snapshot.Monitor.Work, target.Work,
+                    Geometry.MapSize(frame.Size, snapshot.Monitor.Work, target.Work, true, resizable));
             // 最大化先の画面と復元位置の画面が違う場合は、最大化先を優先する
-            Rectangle frame = snapshot.State == ShowState.Maximized && Geometry.MonitorOf(monitors, snapshot.Frame) != target
-                ? Geometry.CenterIn(target.Work, snapshot.Frame.Size) : snapshot.Frame;
+            if (snapshot.State == ShowState.Maximized && Geometry.MonitorOf(monitors, frame) != target)
+                frame = Geometry.CenterIn(target.Work, frame.Size);
             return Apply(snapshot.Hwnd, snapshot.State, target, resizable, s => new Rectangle(frame.Location, s), frame.Size);
+        }
+
+        /// <summary>
+        /// 外れていたモニターが戻った時の復帰。記録時に最小化されていた窓は、今の表示状態を保って位置だけ戻す。
+        /// </summary>
+        /// <returns>すでに元の位置にある、または閉じられていて、動かす必要がなければnull</returns>
+        public static MoveResult? Return(WindowSnapshot snapshot, IList<MonitorInfo> monitors)
+        {
+            if (!IsSameWindow(snapshot) || !IsMovable(snapshot.Hwnd)) return null;
+            WindowSnapshot now = Capture(snapshot.Hwnd, monitors);
+            ShowState state = snapshot.State == ShowState.Minimized ? now.State : snapshot.State;
+            if (now.State == state && now.Frame == snapshot.Frame && now.Monitor.Id == snapshot.Monitor.Id) return null;
+            return Restore(new WindowSnapshot { Hwnd = snapshot.Hwnd, Thread = snapshot.Thread, Frame = snapshot.Frame, Monitor = snapshot.Monitor, State = state }, monitors);
+        }
+
+        /// <summary>閉じた窓の番号が別の窓に使い回されていないか。</summary>
+        static bool IsSameWindow(WindowSnapshot snapshot)
+        {
+            uint thread = Native.GetWindowThreadProcessId(snapshot.Hwnd, IntPtr.Zero);
+            return thread != 0 && thread == snapshot.Thread;
         }
 
         static MoveResult Apply(IntPtr hwnd, ShowState state, MonitorInfo target, bool resizable, Func<Size, Rectangle> place, Size size)
@@ -169,9 +195,11 @@ namespace WinTeleport
             if (!Native.IsWindow(hwnd)) return MoveResult.Failed;
             if (Native.IsHungAppWindow(hwnd)) return MoveResult.NotResponding;
 
-            if (state != ShowState.Normal)
+            // 通常表示に戻す場合も、いま最大化や最小化されていれば先に解除する
+            if (state != ShowState.Normal || Native.IsIconic(hwnd) || Native.IsZoomed(hwnd))
             {
                 var placement = GetPlacement(hwnd);
+                if (state != ShowState.Minimized) placement.Flags = 0;
                 placement.NormalPosition = new Native.RECT(Offset(place(size), target, -1));
                 placement.ShowCmd = state == ShowState.Minimized ? Native.SW_SHOWMINNOACTIVE : Native.SW_SHOWNOACTIVATE;
                 if (!Native.SetWindowPlacement(hwnd, ref placement)) return LastError();

@@ -10,6 +10,8 @@ namespace WinTeleport
     internal sealed class MonitorInfo
     {
         public string Device;
+        /// <summary>機種と接続口で決まる識別子。Deviceの番号と違い、つなぎ直しても変わらない。</summary>
+        public string Id;
         public Rectangle Bounds;
         public Rectangle Work;
         public bool Primary;
@@ -30,6 +32,7 @@ namespace WinTeleport
                 list.Add(new MonitorInfo
                 {
                     Device = info.Device,
+                    Id = IdOf(info.Device),
                     Bounds = info.Monitor.ToRectangle(),
                     Work = info.Work.ToRectangle(),
                     Primary = (info.Flags & 1) != 0,
@@ -41,6 +44,15 @@ namespace WinTeleport
             list = Geometry.Order(list, 0);
             for (int i = 0; i < list.Count; i++) list[i].Number = i + 1;
             return list;
+        }
+
+        static string IdOf(string device)
+        {
+            const uint EDD_GET_DEVICE_INTERFACE_NAME = 1;
+            var display = new Native.DISPLAY_DEVICE();
+            display.Size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.DISPLAY_DEVICE));
+            return Native.EnumDisplayDevices(device, 0, ref display, EDD_GET_DEVICE_INTERFACE_NAME) && !string.IsNullOrEmpty(display.DeviceId)
+                ? display.DeviceId : device;
         }
 
         public static MonitorInfo AtCursor(IList<MonitorInfo> monitors)
